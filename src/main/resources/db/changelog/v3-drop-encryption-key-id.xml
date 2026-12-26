@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="v3-drop-encryption-key-id" author="sivaram-challa">
+
+        <!-- Encryption moved to a single Google Tink keyset, which embeds the
+             key id inside each file's ciphertext. The per-file key id column
+             is no longer written or read, so it is removed. -->
+        <dropIndex tableName="files" indexName="idx_files_encryption_key_id"/>
+
+        <dropColumn tableName="files" columnName="encryption_key_id"/>
+
+    </changeSet>
+
+</databaseChangeLog>

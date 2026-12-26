@@ -7,5 +7,6 @@
 
     <include file="db/changelog/v1-initial-schema.xml"/>
     <include file="db/changelog/v2-file-encryption.xml"/>
+    <include file="db/changelog/v3-drop-encryption-key-id.xml"/>
 
 </databaseChangeLog>
