@@ -35,20 +35,11 @@ public class File {
     private Long sizeBytes;
 
     /**
-     * True when the content on disk is an encrypted envelope. Files stored
-     * before encryption existed carry no envelope and stay false; new files
-     * are always encrypted.
+     * True when the content on disk is encrypted. Files stored before
+     * encryption existed stay false; new files are always encrypted.
      */
     @Column(name = "encrypted", nullable = false)
     private boolean encrypted = false;
-
-    /**
-     * Id of the key that encrypted the content, null for legacy plaintext
-     * files. Recorded for auditing and rotation bookkeeping; the envelope
-     * header in the stored file remains the source of truth at load time.
-     */
-    @Column(name = "encryption_key_id", length = 64)
-    private String encryptionKeyId;
 
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
@@ -67,8 +58,7 @@ public class File {
             String contentType,
             Long sizeBytes,
             User owner,
-            boolean encrypted,
-            String encryptionKeyId
+            boolean encrypted
     ) {
         this.filename = filename;
         this.storagePath = storagePath;
@@ -76,7 +66,6 @@ public class File {
         this.sizeBytes = sizeBytes;
         this.owner = owner;
         this.encrypted = encrypted;
-        this.encryptionKeyId = encryptionKeyId;
         this.updatedAt = LocalDateTime.now();
     }
 
@@ -142,14 +131,6 @@ public class File {
 
     public void setEncrypted(boolean encrypted) {
         this.encrypted = encrypted;
-    }
-
-    public String getEncryptionKeyId() {
-        return encryptionKeyId;
-    }
-
-    public void setEncryptionKeyId(String encryptionKeyId) {
-        this.encryptionKeyId = encryptionKeyId;
     }
 
     public LocalDateTime getUpdatedAt() {

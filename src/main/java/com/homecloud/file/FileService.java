@@ -101,8 +101,7 @@ public class FileService {
                     contentType,
                     sizeBytes,
                     user,
-                    true,
-                    storedFile.encryptionKeyId()
+                    true
             );
 
             file.setFolder(folder);
@@ -176,7 +175,8 @@ public class FileService {
         // legacy files stored before encryption existed pass through as-is.
         Resource resource = fileStorageService.load(
                 file.getStoragePath(),
-                file.isEncrypted()
+                file.isEncrypted(),
+                file.getSizeBytes()
         );
 
         auditService.log(

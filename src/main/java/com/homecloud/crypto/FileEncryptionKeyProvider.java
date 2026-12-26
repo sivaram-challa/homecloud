@@ -1,184 +1,161 @@
 package com.homecloud.crypto;
 
+import com.google.crypto.tink.KeysetHandle;
+import com.google.crypto.tink.StreamingAead;
+import com.google.crypto.tink.TinkJsonProtoKeysetFormat;
+import com.google.crypto.tink.streamingaead.StreamingAeadConfig;
 import org.springframework.stereotype.Component;
 
-import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
- * Resolves the configured encryption keys at startup and hands out
- * {@link SecretKeySpec} instances to the rest of the application.
+ * Loads a single Google Tink keyset at startup and exposes the
+ * {@link StreamingAead} primitive used to encrypt and decrypt stored files.
  *
  * Security notes:
  *
  *
- * Key material arrives through Spring configuration (normally environment
- * variables such as {@code HOMECLOUD_ENCRYPTION_KEYS_K1}); it is never written
- * to disk by this application and never persisted into the database. It is
- * kept strictly separate from the encrypted payloads, which live under the
- * storage root.
+ * The keyset (the complete collection of key material) arrives through Spring
+ * configuration as either a path to a JSON keyset file or a Base64-encoded
+ * JSON payload; it is never written to disk by this application and never
+ * persisted into the database. It is kept strictly separate from the encrypted
+ * payloads, which live under the storage root. The keyset must be backed up:
+ * losing it makes every file encrypted under it unrecoverable.
  *
  *
- * Every key must be exactly 32 bytes (256 bits). The application fails fast at
- * startup when no keys are configured or when a key is malformed, so a
- * misconfiguration can never silently result in plaintext being written to
- * disk.
+ * The application fails fast at startup when no keyset is configured or when
+ * it cannot be read or parsed, so a misconfiguration can never silently result
+ * in plaintext being written to disk.
  */
 @Component
 public class FileEncryptionKeyProvider {
 
-    private static final int REQUIRED_KEY_LENGTH_BYTES = 32; // AES-256
+    private final StreamingAead streamingAead;
 
-    /**
-     * Key ids become file metadata and part of each envelope header, so they
-     * are restricted to safe, portable characters.
-     */
-    private static final Pattern VALID_KEY_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
-
-    private final Map<String, SecretKeySpec> keys;
-    private final String activeKeyId;
+    private final String keysetFingerprint;
 
     public FileEncryptionKeyProvider(EncryptionProperties properties) {
 
-        this.keys = new HashMap<>();
-
-        Map<String, String> configuredKeys = properties.keys();
-
-        if (configuredKeys.isEmpty()) {
+        try {
+            StreamingAeadConfig.register();
+        } catch (GeneralSecurityException e) {
             throw new IllegalStateException(
-                    "No file encryption keys are configured. Set one via the 'FILE_ENCRYPTION_KEY' "
+                    "Failed to initialise Google Tink streaming AEAD", e
+            );
+        }
+
+        String keysetLocation = properties.keyset();
+
+        if (keysetLocation == null || keysetLocation.isBlank()) {
+            throw new IllegalStateException(
+                    "No file encryption keyset is configured. Set 'FILE_ENCRYPTION_KEYSET' to a "
                             +
-                            "environment variable (a Base64-encoded 32-byte key). Generate one with: "
-                            +
-                            "openssl rand -base64 32"
+                            "path to a JSON Tink keyset file, or to a Base64-encoded JSON keyset."
             );
         }
 
-        String configuredActiveKeyId = properties.activeKeyId();
-
-        if (configuredActiveKeyId == null || configuredActiveKeyId.isBlank()) {
-            throw new IllegalStateException(
-                    "homecloud.encryption.active-key-id is required when encryption keys are configured"
-            );
-        }
-
-        for (Map.Entry<String, String> entry : configuredKeys.entrySet()) {
-
-            String keyId = entry.getKey();
-            String base64Key = entry.getValue();
-
-            ensureValidKeyId(keyId);
-
-            this.keys.put(keyId, decodeKey(keyId, base64Key));
-        }
-
-        if (!this.keys.containsKey(configuredActiveKeyId)) {
-            throw new IllegalStateException(
-                    "homecloud.encryption.active-key-id '" + configuredActiveKeyId
-                            +
-                            "' does not match any configured key"
-            );
-        }
-
-        this.activeKeyId = configuredActiveKeyId;
-    }
-
-    /**
-     * Returns the key used for encrypting newly stored files.
-     */
-    public SecretKeySpec activeKey() {
-        return keys.get(activeKeyId);
-    }
-
-    /**
-     * Returns the id of the key used for encrypting newly stored files.
-     */
-    public String activeKeyId() {
-        return activeKeyId;
-    }
-
-    /**
-     * Returns the key for the given key id.
-     *
-     * @throws EncryptionKeyNotFoundException when the id is not configured;
-     *                                        typically the file was encrypted with a key that has
-     *                                        meanwhile been retired
-     */
-    public SecretKeySpec keyFor(String keyId) {
-
-        if (keyId == null || keyId.isBlank()) {
-            throw new EncryptionKeyNotFoundException("File references no encryption key id");
-        }
-
-        SecretKeySpec key = keys.get(keyId);
-
-        // Never disclose which ids exist; a single generic failure message is logged/returned.
-        if (key == null) {
-            throw new EncryptionKeyNotFoundException(
-                    "File was encrypted with an unknown encryption key id. " +
-                            "Check that the key used at upload time is still configured."
-            );
-        }
-
-        return key;
-    }
-
-    private SecretKeySpec decodeKey(String keyId, String base64Key) {
-
-        if (base64Key == null || base64Key.isBlank()) {
-            throw new IllegalStateException(
-                    "Encryption key '" + keyId + "' is empty"
-            );
-        }
-
-        byte[] rawKey;
+        String jsonKeyset = readKeyset(keysetLocation.trim());
 
         try {
-            rawKey = Base64.getDecoder().decode(base64Key.trim());
-        } catch (IllegalArgumentException e) {
-            throw new IllegalStateException(
-                    "Encryption key '" + keyId + "' is not valid Base64", e
+            KeysetHandle keysetHandle = TinkJsonProtoKeysetFormat.parseKeyset(
+                    jsonKeyset,
+                    com.google.crypto.tink.InsecureSecretKeyAccess.get()
             );
-        }
 
-        if (rawKey.length != REQUIRED_KEY_LENGTH_BYTES) {
-            throw new IllegalStateException(
-                    "Encryption key '" + keyId + "' must be exactly "
-                            +
-                            REQUIRED_KEY_LENGTH_BYTES + " bytes (256 bits), but is "
-                            +
-                            rawKey.length + " bytes"
+            this.streamingAead = keysetHandle.getPrimitive(StreamingAead.class);
+
+            // Fingerprint the normalized keyset so the delivery mode (raw
+            // JSON, Base64, or file path) never changes the fingerprint.
+            this.keysetFingerprint = fingerprintOf(
+                    TinkJsonProtoKeysetFormat.serializeKeyset(
+                            keysetHandle,
+                            com.google.crypto.tink.InsecureSecretKeyAccess.get()
+                    )
             );
-        }
 
-        return new SecretKeySpec(rawKey, "AES");
-    }
-
-    private void ensureValidKeyId(String keyId) {
-
-        if (keyId == null || !VALID_KEY_ID.matcher(keyId).matches()) {
+        } catch (GeneralSecurityException e) {
             throw new IllegalStateException(
-                    "Encryption key id '" + keyId + "' is invalid. " +
-                            "Use 1-64 alphanumeric characters, dashes, or underscores."
+                    "The configured file encryption keyset is not a valid Tink keyset", e
             );
         }
     }
 
     /**
-     * A short non-reversible fingerprint for logging and diagnosing rotation
-     * issues without exposing the key itself.
+     * The streaming AEAD primitive used to encrypt new files and decrypt
+     * stored ones. Safe to share across threads.
      */
-    public static String keyFingerprint(SecretKeySpec key) {
+    public StreamingAead streamingAead() {
+        return streamingAead;
+    }
+
+    /**
+     * A short, non-reversible fingerprint of the loaded keyset, for logging
+     * and diagnosing deployment issues without exposing key material.
+     */
+    public String keysetFingerprint() {
+        return keysetFingerprint;
+    }
+
+    /**
+     * Resolves the configured keyset into its JSON form. The value is treated
+     * as a file path when it names an existing regular file; otherwise it is
+     * decoded as a Base64-encoded JSON payload.
+     */
+    private String readKeyset(String keysetLocation) {
+
+        // A value that is already JSON is used verbatim; a JSON keyset can
+        // never be a valid filesystem path or Base64 string.
+        if (keysetLocation.startsWith("{")) {
+            return keysetLocation;
+        }
+
+        Path asPath = toPathOrNull(keysetLocation);
+
+        try {
+            if (asPath != null && Files.isRegularFile(asPath)) {
+                return Files.readString(asPath, StandardCharsets.UTF_8);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "Failed to read the file encryption keyset from '" + keysetLocation + "'", e
+            );
+        }
+
+        try {
+            return new String(
+                    Base64.getDecoder().decode(keysetLocation),
+                    StandardCharsets.UTF_8
+            );
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(
+                    "The file encryption keyset is neither an existing file nor valid Base64", e
+            );
+        }
+    }
+
+    private static Path toPathOrNull(String value) {
+
+        try {
+            return Paths.get(value);
+        } catch (RuntimeException e) {
+            // Not a syntactically valid path on this platform; treat it as data.
+            return null;
+        }
+    }
+
+    private static String fingerprintOf(String jsonKeyset) {
 
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(key.getEncoded());
+            byte[] hash = digest.digest(jsonKeyset.getBytes(StandardCharsets.UTF_8));
 
             StringBuilder fingerprint = new StringBuilder();
 
@@ -193,9 +170,5 @@ public class FileEncryptionKeyProvider {
         } catch (NoSuchAlgorithmException e) {
             throw new FileCryptoException("SHA-256 is not available", e);
         }
-    }
-
-    public Set<String> configuredKeyIds() {
-        return Set.copyOf(keys.keySet());
     }
 }

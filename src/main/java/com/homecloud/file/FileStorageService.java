@@ -2,9 +2,7 @@ package com.homecloud.file;
 
 import com.homecloud.config.StorageProperties;
 import com.homecloud.crypto.DecryptingFileResource;
-import com.homecloud.crypto.FileCryptoException;
 import com.homecloud.crypto.FileEncryptor;
-import com.homecloud.crypto.InvalidFileEnvelopeException;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
@@ -24,8 +22,9 @@ import java.util.UUID;
  * Persistence layer for file contents.
  *
  *
- * Every file is encrypted with AES-256-GCM before it touches the disk (see
- * {@link FileEncryptor}); the storage root therefore never holds plaintext.
+ * Every file is encrypted (streaming AES-256-GCM via Google Tink, see
+ * {@link FileEncryptor}) before it touches the disk; the storage root
+ * therefore never holds plaintext.
  * Content is streamed through the cipher to a {@code *.part} temporary file
  * in the same directory and then moved into place, which keeps memory usage
  * constant and avoids exposing partially written ciphertext under the final
@@ -53,9 +52,9 @@ public class FileStorageService {
 
     /**
      * Streams {@code file} through the encryptor and writes the resulting
-     * envelope under a fresh storage key.
+     * ciphertext under a fresh storage key.
      *
-     * @return details including the storage path and key id used
+     * @return details including the storage path
      */
     public StoredFile store(MultipartFile file, Long userId) {
 
@@ -92,7 +91,7 @@ public class FileStorageService {
             }
         }
 
-        return new StoredFile(storageKey, fileEncryptor.activeKeyId());
+        return new StoredFile(storageKey);
     }
 
     /**
@@ -113,14 +112,16 @@ public class FileStorageService {
     /**
      * Loads stored content for download.
      *
-     * @param storagePath storage key of the file
-     * @param encrypted   whether the content was stored encrypted; set to
-     *                    false only for legacy files stored before
-     *                    encryption existed
+     * @param storagePath     storage key of the file
+     * @param encrypted       whether the content was stored encrypted; set to
+     *                        false only for legacy files stored before
+     *                        encryption existed
+     * @param plaintextLength original plaintext size in bytes, used for the
+     *                        download Content-Length
      * @return a readable resource; for encrypted files this streams the
      *         transparently decrypted plaintext
      */
-    public Resource load(String storagePath, boolean encrypted) {
+    public Resource load(String storagePath, boolean encrypted, long plaintextLength) {
 
         Path target = resolveStoragePath(storagePath);
 
@@ -132,17 +133,7 @@ public class FileStorageService {
             return new FileSystemResource(target);
         }
 
-        try {
-            return new DecryptingFileResource(target, fileEncryptor);
-
-        } catch (InvalidFileEnvelopeException e) {
-            throw new FileCryptoException(
-                    "Stored file cannot be decrypted",
-                    e
-            );
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to read stored file", e);
-        }
+        return new DecryptingFileResource(target, fileEncryptor, plaintextLength);
     }
 
     private void moveToFinalLocation(Path temp, Path target) throws IOException {
