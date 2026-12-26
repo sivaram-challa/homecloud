@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -66,7 +68,7 @@ class FileServiceTest {
     }
 
     @Test
-    void shouldPersistEncryptionMetadataForNewFiles() throws IOException {
+    void shouldMarkNewFilesAsEncrypted() throws IOException {
 
         MultipartFile upload = mock(MultipartFile.class);
         when(upload.getOriginalFilename()).thenReturn("report.txt");
@@ -84,7 +86,7 @@ class FileServiceTest {
         when(fileRepository.getUsedStorage(null)).thenReturn(0L);
 
         when(fileStorageService.store(upload, null))
-                .thenReturn(new StoredFile("1/abc-def", "k1"));
+                .thenReturn(new StoredFile("1/abc-def"));
 
         when(fileRepository.save(any(File.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -99,7 +101,6 @@ class FileServiceTest {
 
         assertEquals("1/abc-def", saved.getStoragePath());
         assertTrue(saved.isEncrypted(), "New files must be marked encrypted");
-        assertEquals("k1", saved.getEncryptionKeyId());
     }
 
     @Test
@@ -121,7 +122,7 @@ class FileServiceTest {
         when(fileRepository.getUsedStorage(null)).thenReturn(0L);
 
         when(fileStorageService.store(upload, null))
-                .thenReturn(new StoredFile("1/abc-def", "k1"));
+                .thenReturn(new StoredFile("1/abc-def"));
 
         when(fileRepository.save(any(File.class)))
                 .thenThrow(new RuntimeException("db down"));
@@ -145,15 +146,14 @@ class FileServiceTest {
                 "text/plain",
                 10L,
                 user,
-                true,
-                "k1"
+                true
         );
 
         when(fileRepository.findByIdAndOwnerId(5L, null))
                 .thenReturn(Optional.of(file));
 
         Resource decryptingResource = mock(Resource.class);
-        when(fileStorageService.load("1/abc-def", true))
+        when(fileStorageService.load("1/abc-def", true, 10L))
                 .thenReturn(decryptingResource);
 
         FileDownload download = fileService.downloadFile(5L, "kavin-encryption");
@@ -172,8 +172,7 @@ class FileServiceTest {
                 "text/plain",
                 10L,
                 user,
-                false,
-                null
+                false
         );
 
         when(fileRepository.findByIdAndOwnerId(6L, null))
@@ -183,7 +182,7 @@ class FileServiceTest {
                 java.nio.file.Path.of("placeholder")
         );
 
-        when(fileStorageService.load("1/legacy-abc", false))
+        when(fileStorageService.load("1/legacy-abc", false, 10L))
                 .thenReturn(passthroughResource);
 
         FileDownload download = fileService.downloadFile(6L, "kavin-encryption");
@@ -201,8 +200,7 @@ class FileServiceTest {
                 "application/pdf",
                 10L,
                 user,
-                true,
-                "k2"
+                true
         );
 
         when(fileRepository.findByIdAndOwnerId(7L, null))
@@ -211,10 +209,10 @@ class FileServiceTest {
         fileService.downloadFile(7L, "kavin-encryption");
 
         // Encrypted files must always go through the decryption path.
-        verify(fileStorageService).load("1/abc-def", true);
+        verify(fileStorageService).load("1/abc-def", true, 10L);
 
         // An unencrypted load must never happen for encrypted files.
-        verify(fileStorageService, never()).load(anyString(), eq(false));
+        verify(fileStorageService, never()).load(anyString(), eq(false), anyLong());
     }
 
     @Test
@@ -226,8 +224,7 @@ class FileServiceTest {
                 "text/plain",
                 10L,
                 user,
-                true,
-                "k1"
+                true
         );
 
         trashedFile.setTrashed(true);

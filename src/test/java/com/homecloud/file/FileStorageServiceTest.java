@@ -2,7 +2,6 @@ package com.homecloud.file;
 
 import com.homecloud.config.StorageProperties;
 import com.homecloud.crypto.DecryptingFileResource;
-import com.homecloud.crypto.FileCryptoException;
 import com.homecloud.crypto.FileEncryptor;
 import com.homecloud.crypto.FileEncryptionKeyProvider;
 import com.homecloud.crypto.EncryptionProperties;
@@ -20,8 +19,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
-import java.util.Base64;
-import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -52,7 +49,7 @@ class FileStorageServiceTest {
     void setUp() {
 
         FileEncryptionKeyProvider keyProvider = new FileEncryptionKeyProvider(
-                new EncryptionProperties("k1", Map.of("k1", secretBase64()))
+                new EncryptionProperties(com.homecloud.crypto.TestKeysets.newJsonKeyset())
         );
 
         fileEncryptor = new FileEncryptor(keyProvider);
@@ -76,38 +73,18 @@ class FileStorageServiceTest {
 
         byte[] bytesOnDisk = Files.readAllBytes(stored);
 
-        // Envelope header must be present...
-        assertEquals('H', (char) bytesOnDisk[0]);
-        assertEquals('C', (char) bytesOnDisk[1]);
-        assertEquals('E', (char) bytesOnDisk[2]);
-        assertEquals('1', (char) bytesOnDisk[3]);
+        // The file must not start with the plaintext content.
+        byte[] plaintextSample = java.util.Arrays.copyOf(
+                PLAINTEXT,
+                Math.min(PLAINTEXT.length, 24)
+        );
 
-        // ...and the file must not start with the plaintext content.
-        byte[] plaintextSample = new byte[Math.min(
-                PLAINTEXT.length,
-                bytesOnDisk.length - 16
-        )];
-
-        System.arraycopy(PLAINTEXT, 0, plaintextSample, 0, plaintextSample.length);
-
-        byte[] diskSample = new byte[plaintextSample.length];
-
-        System.arraycopy(bytesOnDisk, 0, diskSample, 0, diskSample.length);
+        byte[] diskSample = java.util.Arrays.copyOf(bytesOnDisk, plaintextSample.length);
 
         assertFalse(
                 java.util.Arrays.equals(diskSample, plaintextSample),
                 "Encrypted file must not start with the plaintext content"
         );
-    }
-
-    @Test
-    void shouldRecordUsedEncryptionKey() {
-
-        MultipartFile upload = uploadOf(PLAINTEXT);
-
-        StoredFile storedFile = storageService.store(upload, 42L);
-
-        assertEquals("k1", storedFile.encryptionKeyId());
     }
 
     @Test
@@ -117,7 +94,9 @@ class FileStorageServiceTest {
 
         StoredFile storedFile = storageService.store(upload, 42L);
 
-        Resource resource = storageService.load(storedFile.storagePath(), true);
+        Resource resource = storageService.load(
+                storedFile.storagePath(), true, PLAINTEXT.length
+        );
 
         assertInstanceOf(DecryptingFileResource.class, resource);
 
@@ -133,7 +112,9 @@ class FileStorageServiceTest {
 
         StoredFile storedFile = storageService.store(upload, 42L);
 
-        Resource resource = storageService.load(storedFile.storagePath(), true);
+        Resource resource = storageService.load(
+                storedFile.storagePath(), true, PLAINTEXT.length
+        );
 
         assertEquals(PLAINTEXT.length, resource.contentLength());
     }
@@ -146,7 +127,7 @@ class FileStorageServiceTest {
         Files.createDirectories(legacy.getParent());
         Files.write(legacy, PLAINTEXT);
 
-        Resource resource = storageService.load("42/legacy-plaintext", false);
+        Resource resource = storageService.load("42/legacy-plaintext", false, PLAINTEXT.length);
 
         assertInstanceOf(FileSystemResource.class, resource);
 
@@ -156,16 +137,24 @@ class FileStorageServiceTest {
     }
 
     @Test
-    void shouldRefuseToDecryptNonEnvelopeFile() throws IOException {
+    void shouldRefuseToDecryptPlaintextFile() throws IOException {
 
         // Legacy content loaded through the encrypted path is a data error.
         Path legacy = tempStorageRoot.resolve("42/wrong-flag");
         Files.createDirectories(legacy.getParent());
         Files.write(legacy, PLAINTEXT);
 
+        Resource resource = storageService.load("42/wrong-flag", true, PLAINTEXT.length);
+
+        // Legacy plaintext is not a valid Tink ciphertext: reading it as an
+        // encrypted file must fail rather than silently return content.
         assertThrows(
-                FileCryptoException.class,
-                () -> storageService.load("42/wrong-flag", true)
+                IOException.class,
+                () -> {
+                    try (InputStream in = resource.getInputStream()) {
+                        in.readAllBytes();
+                    }
+                }
         );
     }
 
@@ -327,7 +316,7 @@ class FileStorageServiceTest {
 
         assertThrows(
                 SecurityException.class,
-                () -> storageService.load("../" + outside.getFileName(), false)
+                () -> storageService.load("../" + outside.getFileName(), false, 0)
         );
 
         Files.deleteIfExists(outside);
@@ -340,7 +329,7 @@ class FileStorageServiceTest {
 
         assertThrows(
                 RuntimeException.class,
-                () -> storageService.load(missingKey, false)
+                () -> storageService.load(missingKey, false, 0)
         );
     }
 
@@ -356,32 +345,6 @@ class FileStorageServiceTest {
         }
 
         return upload;
-    }
-
-    private static Object[] diskSampleBoxed(byte[] bytes) {
-
-        Byte[] boxed = new Byte[bytes.length];
-
-        for (int i = 0; i < bytes.length; i++) {
-            boxed[i] = bytes[i];
-        }
-
-        return boxed;
-    }
-
-    /**
-     * Test-only shim used by {@link #shouldDecryptTransparentlyOnLoad} until
-     * the real type is available in this package's asserts; overwritten below.
-     */
-    static final class DecryptingFileTestClassShim {
-    }
-
-    private static String secretBase64() {
-
-        byte[] key = new byte[32];
-        new SecureRandom().nextBytes(key);
-
-        return Base64.getEncoder().encodeToString(key);
     }
 
     private static byte[] randomBytes(int length) {
