@@ -57,4 +57,30 @@ public final class TestKeysets {
                 new EncryptionProperties(newJsonKeyset())
         );
     }
+
+    /**
+     * Adds a fresh primary key to an existing keyset (manual rotation): the
+     * returned keyset encrypts new data with the new key while retaining the
+     * previous key so existing ciphertext still decrypts.
+     */
+    public static String rotatedJsonKeyset(String existingJsonKeyset) {
+        try {
+            KeysetHandle existing = TinkJsonProtoKeysetFormat.parseKeyset(
+                    existingJsonKeyset,
+                    InsecureSecretKeyAccess.get()
+            );
+
+            KeysetHandle rotated = com.google.crypto.tink.KeysetManager
+                    .withKeysetHandle(existing)
+                    .rotate(StreamingAeadKeyTemplates.AES256_GCM_HKDF_4KB)
+                    .getKeysetHandle();
+
+            return TinkJsonProtoKeysetFormat.serializeKeyset(
+                    rotated,
+                    InsecureSecretKeyAccess.get()
+            );
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to rotate a test keyset", e);
+        }
+    }
 }

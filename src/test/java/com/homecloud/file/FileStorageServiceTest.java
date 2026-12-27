@@ -120,6 +120,73 @@ class FileStorageServiceTest {
     }
 
     @Test
+    void shouldRoundTripEmptyFile() throws IOException {
+
+        MultipartFile upload = uploadOf(new byte[0]);
+
+        StoredFile storedFile = storageService.store(upload, 42L);
+
+        Resource resource = storageService.load(storedFile.storagePath(), true, 0L);
+
+        try (InputStream in = resource.getInputStream()) {
+            assertEquals(0, in.readAllBytes().length);
+        }
+        assertEquals(0L, resource.contentLength());
+    }
+
+    @Test
+    void shouldRoundTripLargeMultiSegmentFile() throws IOException {
+
+        byte[] largePlaintext = randomBytes(200_000);
+
+        MultipartFile upload = uploadOf(largePlaintext);
+
+        StoredFile storedFile = storageService.store(upload, 42L);
+
+        // Stored bytes must differ from plaintext.
+        byte[] onDisk = Files.readAllBytes(
+                tempStorageRoot.resolve(storedFile.storagePath())
+        );
+        assertFalse(java.util.Arrays.equals(largePlaintext, onDisk));
+
+        Resource resource = storageService.load(
+                storedFile.storagePath(), true, largePlaintext.length
+        );
+
+        assertEquals(largePlaintext.length, resource.contentLength());
+
+        try (InputStream in = resource.getInputStream()) {
+            assertArrayEquals(largePlaintext, in.readAllBytes());
+        }
+    }
+
+    @Test
+    void shouldFailWhenStoredFileIsTamperedOnDisk() throws IOException {
+
+        MultipartFile upload = uploadOf(PLAINTEXT);
+
+        StoredFile storedFile = storageService.store(upload, 42L);
+
+        Path stored = tempStorageRoot.resolve(storedFile.storagePath());
+        byte[] bytes = Files.readAllBytes(stored);
+        bytes[bytes.length - 5] ^= 0x01;
+        Files.write(stored, bytes);
+
+        Resource resource = storageService.load(
+                storedFile.storagePath(), true, PLAINTEXT.length
+        );
+
+        assertThrows(
+                IOException.class,
+                () -> {
+                    try (InputStream in = resource.getInputStream()) {
+                        in.readAllBytes();
+                    }
+                }
+        );
+    }
+
+    @Test
     void shouldPassLegacyFilesThroughWithoutDecryption() throws IOException {
 
         // Simulate a file stored before encryption existed.

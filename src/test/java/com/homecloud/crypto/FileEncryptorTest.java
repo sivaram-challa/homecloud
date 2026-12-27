@@ -148,6 +148,23 @@ class FileEncryptorTest {
     }
 
     @Test
+    void shouldRejectCiphertextCorruptedInAnEarlySegment() throws IOException {
+
+        // Large enough to span multiple 4 KB segments.
+        byte[] plaintext = randomBytes(50_000);
+
+        byte[] ciphertext = encryptor.encryptToBytes(new ByteArrayInputStream(plaintext));
+
+        // Flip a byte well inside the first segment, after the Tink header.
+        ciphertext[60] ^= 0x01;
+
+        assertThrows(
+                IOException.class,
+                () -> encryptor.decryptToBytes(ciphertext)
+        );
+    }
+
+    @Test
     void shouldRejectTruncatedCiphertext() throws IOException {
 
         byte[] ciphertext = encryptor.encryptToBytes(
@@ -159,6 +176,76 @@ class FileEncryptorTest {
         assertThrows(
                 IOException.class,
                 () -> encryptor.decryptToBytes(truncated)
+        );
+    }
+
+    @Test
+    void shouldSupportConcurrentEncryptAndDecrypt() throws Exception {
+
+        int threads = 8;
+        int perThread = 10;
+
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(threads);
+
+        try {
+            java.util.List<java.util.concurrent.Future<?>> futures =
+                    new java.util.ArrayList<>();
+
+            for (int t = 0; t < threads; t++) {
+                futures.add(pool.submit(() -> {
+                    for (int i = 0; i < perThread; i++) {
+                        byte[] plaintext = randomBytes(10_000);
+                        byte[] ciphertext = encryptor.encryptToBytes(
+                                new ByteArrayInputStream(plaintext)
+                        );
+                        assertArrayEquals(plaintext, encryptor.decryptToBytes(ciphertext));
+                    }
+                    return null;
+                }));
+            }
+
+            for (java.util.concurrent.Future<?> future : futures) {
+                future.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldKeepDecryptingOldFilesAfterManualKeysetRotation() throws IOException {
+
+        String originalKeyset = TestKeysets.newJsonKeyset();
+        FileEncryptor beforeRotation = new FileEncryptor(
+                new FileEncryptionKeyProvider(new EncryptionProperties(originalKeyset))
+        );
+
+        byte[] oldPlaintext = "encrypted before rotation".getBytes(StandardCharsets.UTF_8);
+        byte[] oldCiphertext = beforeRotation.encryptToBytes(
+                new ByteArrayInputStream(oldPlaintext)
+        );
+
+        String rotatedKeyset = TestKeysets.rotatedJsonKeyset(originalKeyset);
+        FileEncryptor afterRotation = new FileEncryptor(
+                new FileEncryptionKeyProvider(new EncryptionProperties(rotatedKeyset))
+        );
+
+        // Files written before rotation still decrypt with the rotated keyset.
+        assertArrayEquals(oldPlaintext, afterRotation.decryptToBytes(oldCiphertext));
+
+        // New files encrypt with the new primary key and decrypt cleanly.
+        byte[] newPlaintext = "encrypted after rotation".getBytes(StandardCharsets.UTF_8);
+        byte[] newCiphertext = afterRotation.encryptToBytes(
+                new ByteArrayInputStream(newPlaintext)
+        );
+
+        assertArrayEquals(newPlaintext, afterRotation.decryptToBytes(newCiphertext));
+
+        // The pre-rotation keyset does not know the new key.
+        assertThrows(
+                IOException.class,
+                () -> beforeRotation.decryptToBytes(newCiphertext)
         );
     }
 

@@ -106,14 +106,13 @@ A JSON keyset is a small document listing the key material and its parameters. I
 
 ### Key rotation (manual, for now)
 
-Rotation replaces the single keyset with a new one and re-encrypts existing files under it. Automated rotation is intentionally out of scope for now.
+A Tink keyset can hold several keys: one primary key is used for new writes, and all retained keys stay available for decrypting existing files. Rotation is a manual keyset update; automated rotation is intentionally out of scope for now.
 
-1. Generate a new keyset and keep the old one backed up.
-2. Re-encrypt existing files under the new keyset: read each file with the old keyset and write it back with the new one (a decrypt + re-encrypt pass over the storage root).
-3. Switch `FILE_ENCRYPTION_KEYSET` to the new keyset and restart once no files remain encrypted under the old one.
-4. Retire (delete) the old keyset only after confirming no files still depend on it.
+1. Add a fresh AES-256-GCM-HKDF key to the existing keyset and promote it to primary (Tink's `KeysetManager.rotate(...)`), keeping the previous key in the keyset.
+2. Deploy the updated keyset via `FILE_ENCRYPTION_KEYSET` and restart. New uploads are encrypted with the new primary key; existing files continue to decrypt with the previous key.
+3. Retire (remove) the old key from the keyset only once no stored files still depend on it.
 
-Because there is a single keyset, both keysets must be available during the re-encrypt pass; run it before removing the old one.
+Alternatively, to rotate to a completely separate keyset, re-encrypt existing files (a decrypt + re-encrypt pass over the storage root) and switch `FILE_ENCRYPTION_KEYSET` once no files remain under the old keyset. Keep the old keyset backed up until the pass completes.
 
 ### Existing files and migration
 

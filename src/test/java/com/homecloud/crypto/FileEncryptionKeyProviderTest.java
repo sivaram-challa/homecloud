@@ -87,6 +87,23 @@ class FileEncryptionKeyProviderTest {
     }
 
     @Test
+    void shouldLoadKeysetFromFileWithTrailingNewline() throws IOException {
+
+        Path keysetFile = tempDir.resolve("keyset-newline.json");
+        Files.writeString(
+                keysetFile,
+                TestKeysets.newJsonKeyset() + System.lineSeparator(),
+                StandardCharsets.UTF_8
+        );
+
+        FileEncryptionKeyProvider provider = new FileEncryptionKeyProvider(
+                new EncryptionProperties(keysetFile.toString())
+        );
+
+        assertNotNull(provider.streamingAead());
+    }
+
+    @Test
     void shouldFailFastWithoutKeyset() {
 
         IllegalStateException exception = assertThrows(
